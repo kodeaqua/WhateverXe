@@ -8,9 +8,10 @@ separate source/bundle locations do not create a weaker quality boundary.
 
 Run `python3 tests/xe_data_access.py <expanded-graphics-pkg>` against a
 standard Graphics package expanded with `pkgutil --expand-full`. This follows
-the mandatory local dependencies of each OS's actual VA driver and exercises
-the production WebKit GPU access decision for their installed paths. The
-kernel signing queries are modeled. Safari playback requires a separate test.
+the mandatory local dependencies of each OS's actual VA and Metal drivers and
+exercises the production WebKit GPU access decision for their installed paths.
+The kernel signing queries are modeled. Safari rendering and playback require
+separate tests.
 
 `tgl_retained_depth` exercises the Display12 partial-mode callback for RGB
 eDP, fixed external DP and DP Alt Mode. It checks 6/8/10 bpc and a 12-bpc stream

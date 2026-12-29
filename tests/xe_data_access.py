@@ -66,11 +66,11 @@ int main(int argc, char **argv) {
     puts("PASS: production access decision, six OS gates, relocation, trust failures, compiler boundary");
 }
 '''
-def va_dependencies(expanded):
-    bundle = pathlib.Path('Library/GPUBundles/AppleIntelTGLGraphicsVADriver.bundle/Contents/MacOS')
+def driver_dependencies(expanded, driver):
+    bundle = pathlib.Path(f'Library/GPUBundles/{driver}.bundle/Contents/MacOS')
     for family in ('BigSur', 'Monterey', 'Ventura', 'Sonoma', 'Sequoia', 'Tahoe'):
         payload = expanded / (family+'.pkg') / 'Payload'
-        pending = [bundle / 'AppleIntelTGLGraphicsVADriver']
+        pending = [bundle / driver]
         visited = set()
         while pending:
             image = pending.pop()
@@ -88,7 +88,7 @@ def va_dependencies(expanded):
                     pending.append(pathlib.Path(name[1:]))
                 elif not name.startswith(('/System/Library/', '/usr/lib/')):
                     raise ValueError(f'{family}: unresolved dependency {name}')
-        print(f'{family}: '+', '.join(sorted(p.name for p in visited)),flush=True)
+        print(f'{family} {driver}: '+', '.join(sorted(p.name for p in visited)),flush=True)
         yield from ('/'+str(p) for p in sorted(visited))
 
 harness = harness.replace('#include <cstring>', '#include <cstring>\n#include <initializer_list>')
@@ -96,5 +96,6 @@ with tempfile.TemporaryDirectory() as temp:
     cpp=pathlib.Path(temp)/'test.cpp'; exe=pathlib.Path(temp)/'test'
     cpp.write_text(harness)
     subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-I'+str(root/'WhateverXe'),str(cpp),'-o',str(exe)],check=True)
-    paths = list(va_dependencies(pathlib.Path(sys.argv[1]))) if len(sys.argv)>1 else []
+    paths = [path for driver in ('AppleIntelTGLGraphicsVADriver','AppleIntelTGLGraphicsMTLDriver')
+             for path in driver_dependencies(pathlib.Path(sys.argv[1]),driver)] if len(sys.argv)>1 else []
     subprocess.run([str(exe),*paths],check=True)
