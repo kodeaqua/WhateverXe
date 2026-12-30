@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1
+
+Use with WhateverXe Graphics 0.4.6.
+
+### Fixed
+
+- Fix WebGL and GPU-accelerated content in Safari with WhateverXe Graphics 0.4.6. The WebKit GPU process could not load the Metal driver because its sandbox blocked the driver's `CS` library.
+
 ## 0.9.0
 
 Use with WhateverXe Graphics 0.4.6.
