@@ -117,6 +117,7 @@ void endTGLBootMode(void *path) {
 #include "kern_tgl_hang_ggtt.hpp"
 #include "kern_tgl_hang_prestop.hpp"
 #include "kern_tgl_same_tail.hpp"
+#include "kern_tgl_context_id.hpp"
 #include "kern_tgl_submit_history.hpp"
 #include "kern_tgl_hang_select.hpp"
 #include "kern_tgl_recovery.hpp"
@@ -160,6 +161,21 @@ static bool tglSameTailSerialize(void *,void *,OSSerialize *);
 static bool tglGSYNCReady,tglGSYNCObserveReady;
 static constexpr uint32_t tglTahoeDisabledTrials=31; // 1 completion, 2 indirect, 4 same-tail, 8 GSYNC, 16 RPCS
 static bool tglSameTailRestoreEnabled;
+static TGLContextID::State tglContextIDState{};
+static mach_vm_address_t tglContextFreeOriginal;
+static int32_t tglContextIDNext(volatile int32_t *counter) {
+ return TGLContextID::acquire(tglContextIDState,[=]{return static_cast<uint32_t>(OSIncrementAtomic(counter));});
+}
+static void tglContextFree(void *context) {
+ const auto id=*reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(context)+0x7C);
+ FunctionCast(tglContextFree,tglContextFreeOriginal)(context);
+ TGLContextID::release(tglContextIDState,id);
+}
+static bool tglContextIDSerialize(void *,void *,OSSerialize *serializer) {
+ auto data=OSData::withBytes(tglContextIDState.counts,sizeof(tglContextIDState.counts));
+ if(!data)return false;
+ const bool ok=data->serialize(serializer);data->release();return ok;
+}
 // schema, attempts, writes, already disabled, guard failures, readback failures,
 // first before/after, last before/after, first/last ordinal, first complete,
 // pre-STOP value/ACK/valid. Sequential receipt, not an atomic GPU snapshot.
@@ -13660,6 +13676,34 @@ bool XE::finishTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_addr
 			}
 			if(tglSameTailEnabled || tglSameTailRestoreEnabled)if(auto live=OSSerializer::forTarget(nullptr,tglSameTailSerialize)) {
 				IORegistryEntry::getRegistryRoot()->setProperty("TGLSameTailLive",live);live->release();
+			}
+			// Give every live context its own ID. Release must be hooked before any ID is claimed.
+			const char *contextFree="__ZN17IGHardwareContext4freeEv";
+			const uint8_t contextFreeHead[] {0x55,0x48,0x89,0xE5,0x53,0x50,0x48,0x89,0xFB,0x48,0x8B,0x47,0x40};
+			const uint8_t contextIDLoad[] {0x48,0x8D,0x3D}; // lea smNextContextId; its distance changes when the kext is linked
+			const uint8_t contextIDStore[] {0xB9,0xFF,0x07,0,0,0x21,0xC8,0x41,0x89,0x45,0x7C,0x39,0xC8};
+			const auto contextIDDistance=static_cast<int64_t>(reinterpret_cast<uintptr_t>(tglContextIDNext))-static_cast<int64_t>(address+0x7BA9A);
+			bool contextIDOK=size>0x7C5E5 && contextIDDistance>=INT32_MIN && contextIDDistance<=INT32_MAX &&
+				patcher.solveSymbol<mach_vm_address_t>(index,contextFree,address,size)==address+0x7C5D8 &&
+				!memcmp(reinterpret_cast<void *>(address+0x7C5D8),contextFreeHead,sizeof(contextFreeHead)) &&
+				!memcmp(reinterpret_cast<void *>(address+0x7BA8E),contextIDLoad,sizeof(contextIDLoad)) &&
+				*reinterpret_cast<uint8_t *>(address+0x7BA95)==0xE8 && // call OSIncrementAtomic
+				!memcmp(reinterpret_cast<void *>(address+0x7BA9A),contextIDStore,sizeof(contextIDStore));
+			patcher.clearError();
+			if(contextIDOK) {
+				KernelPatcher::RouteRequest route[] {{contextFree,tglContextFree,tglContextFreeOriginal}};
+				contextIDOK=patcher.routeMultiple(index,route,arrsize(route),address,size);
+				patcher.clearError();
+			}
+			if(contextIDOK) {
+				uint8_t call[5] {0xE8};const auto relative=static_cast<int32_t>(contextIDDistance);memcpy(call+1,&relative,4);
+				patcher.routeBlock(address+0x7BA95,call,sizeof(call));
+				contextIDOK=patcher.getError()==KernelPatcher::Error::NoError && !memcmp(reinterpret_cast<void *>(address+0x7BA95),call,sizeof(call));
+				patcher.clearError();
+			}
+			IORegistryEntry::getRegistryRoot()->setProperty("TGLContextIDReady",contextIDOK);
+			if(contextIDOK)if(auto live=OSSerializer::forTarget(nullptr,tglContextIDSerialize)) {
+				IORegistryEntry::getRegistryRoot()->setProperty("TGLContextIDLive",live);live->release();
 			}
 			bool completionCacheOK=!completionCacheRequested;
 			if(completionCacheRequested) {
