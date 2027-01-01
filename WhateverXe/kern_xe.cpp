@@ -645,10 +645,12 @@ bool tglStateRedirectSerialize(void *,void *,OSSerialize *serializer) {
 // Sparse reads inside the EXISTING RCS forcewake, no steering or MMIO writes.
 // q: samples, invalid, changed-steering, bit14-set, clear, firstROW, lastROW,
 // firstMCR, lastMCR. Unchanged MCR does not prove every slice was observed.
-uint32_t tglEarlyReadCounts[9] {};
+// Then last 2244, samples with 2244[8] (OAR save/restore) set, and samples with
+// 2960[0] (OAR counters, i.e. a profiler) enabled.
+uint32_t tglEarlyReadCounts[12] {};
 bool tglEarlyReadSerialize(void *,void *,OSSerialize *serializer) {
- uint32_t out[10] {159};
- for(unsigned i=0;i<9;++i)out[i+1]=__atomic_load_n(&tglEarlyReadCounts[i],__ATOMIC_RELAXED);
+ uint32_t out[13] {163};
+ for(unsigned i=0;i<12;++i)out[i+1]=__atomic_load_n(&tglEarlyReadCounts[i],__ATOMIC_RELAXED);
  auto data=OSData::withBytes(out,sizeof(out));if(!data)return false;
  const bool ok=data->serialize(serializer);data->release();return ok;
 }
@@ -13663,6 +13665,33 @@ bool XE::finishTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_addr
 			// The trial mask was qualified on Tiger Lake only; Alder Lake ignores it.
 			tglSameTailRestoreEnabled=sameTailQualified && (adlnDetected || !(tglTahoeDisabledTrials&4));
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLSameTailRestoreReady",tglSameTailRestoreEnabled);
+			// With OAR save/restore (2244[8]) on, Alder Lake-P can hang on a render
+			// context switch. Only these two native writers set it: the context image
+			// patcher becomes a no-op, and the profiler setup clears the bit instead.
+			// shortcut: per-context OAR counters stay unavailable, revisit if profiling needs them.
+			const uint8_t oarImageHead[] {0x55,0x48,0x89,0xE5,0x48,0x8B,0x87,0x58,0x02,0,0,
+				0xF6,0x80,0x93,0x11,0,0,0x20,0x0F,0x85,0x92,0,0,0};
+			const uint8_t oarImageSkip[] {0xC3};
+			const uint8_t oarEnable[] {0x81,0x88,0x44,0x22,0,0,0x00,0x01,0x00,0x01};
+			const uint8_t oarDisable[] {0xC7,0x80,0x44,0x22,0,0,0x00,0x00,0x00,0x01};
+			auto oarImage=reinterpret_cast<uint8_t *>(address+0x58A4C),oarConfig=reinterpret_cast<uint8_t *>(address+0x7A684);
+			bool oarReady=hostOK && adlpRenderRequested && xeProfile.identity==0x46B38086 &&
+				xeProfile.revision==0x0C && !xeProfile.overridden() &&
+				checkKernelArgument("-disablegfxfirmware") && XELP::kernelOS(version)==XELP::OS::Tahoe && size>0x7A68E &&
+				patcher.solveSymbol<mach_vm_address_t>(index,"__ZN18IGTelemetryManager24patchSaveRestoreOARStateEPji",address,size)==address+0x58A4C &&
+				patcher.solveSymbol<mach_vm_address_t>(index,"__ZN19IGPerfCounterConfig22ConfigurePerfRegistersEyR17PerfCounterConfigj",address,size)==address+0x7A38C &&
+				!memcmp(oarImage,oarImageHead,sizeof(oarImageHead)) && !memcmp(oarConfig,oarEnable,sizeof(oarEnable));
+			patcher.clearError();
+			if (oarReady) {
+				patcher.routeBlock(address+0x58A4C,oarImageSkip,sizeof(oarImageSkip));
+				oarReady=patcher.getError()==KernelPatcher::Error::NoError;
+				patcher.clearError();
+				patcher.routeBlock(address+0x7A684,oarDisable,sizeof(oarDisable));
+				oarReady=oarReady && patcher.getError()==KernelPatcher::Error::NoError &&
+					oarImage[0]==oarImageSkip[0] && !memcmp(oarConfig,oarDisable,sizeof(oarDisable));
+				patcher.clearError();
+			}
+			IORegistryEntry::getRegistryRoot()->setProperty("TGLOARSaveRestoreOffReady",oarReady);
 			// The public TGL register definition identifies colored GSYNC at
 			// B0A0[2]. Restrict this repair trial to the physical TGL B0 target,
 			// exact Tahoe kernel/donor and the qualified strong-UC mapping.
@@ -18150,6 +18179,10 @@ void XE::wrapTGLHostSubmit(void *streamer,uint32_t flags) {
     __atomic_fetch_add(&tglEarlyReadCounts[1],1,__ATOMIC_RELAXED);
    else if(mcrBefore!=mcrAfter)__atomic_fetch_add(&tglEarlyReadCounts[2],1,__ATOMIC_RELAXED);
    else __atomic_fetch_add(&tglEarlyReadCounts[(row&0x4000)?3:4],1,__ATOMIC_RELAXED);
+   const auto oar=*reinterpret_cast<volatile uint32_t *>(b+0x2244);
+   __atomic_store_n(&tglEarlyReadCounts[9],oar,__ATOMIC_RELAXED);
+   if(oar&0x100)__atomic_fetch_add(&tglEarlyReadCounts[10],1,__ATOMIC_RELAXED);
+   if(*reinterpret_cast<volatile uint32_t *>(b+0x2960)&1)__atomic_fetch_add(&tglEarlyReadCounts[11],1,__ATOMIC_RELAXED);
    const auto redirect=*reinterpret_cast<volatile uint32_t *>(b+0x731C);
    __atomic_store_n(&tglStateRedirectCounts[3],redirect,__ATOMIC_RELAXED);
    if(redirect==UINT32_MAX)__atomic_fetch_add(&tglStateRedirectCounts[2],1,__ATOMIC_RELAXED);
