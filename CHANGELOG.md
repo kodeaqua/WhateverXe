@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.2
+
+Use with WhateverXe Graphics 0.4.6.
+
+### Fixed
+
+- With `-disablegfxfirmware`, fix freezes of the whole screen while an app keeps GPU compute work queued. Compute and rendering now share one preemptible queue.
+- Fix a kernel panic after about 2,000 graphics contexts had been created since startup. A new context could receive the hardware ID of one still in use.
+- Fix GPU resets (signature 801), with freezes of several seconds and sometimes wrong images, when many apps use the GPU at once. This fix is limited to Alder Lake-P graphics `46b3` revision 12 on macOS Tahoe with `-disablegfxfirmware`. GPU profilers may lack some per-context counters there.
+- Fix green bands and wrong colors in 4:4:4 HEIC images, such as the default login wallpaper.
+- Read display tables that the firmware stores outside the main OpRegion.
+- Improve Display13 sleep and wake: avoid a lock-ordering stall, retry when the GPU is briefly unavailable after wake, and wait to restore a port that reports no connected display. Based in part on work by Inward-dev (b00t0x/WhateverXe#252).
+
 ## 0.9.1
 
 Use with WhateverXe Graphics 0.4.6.
