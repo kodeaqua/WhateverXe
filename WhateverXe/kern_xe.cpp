@@ -16295,6 +16295,15 @@ uint32_t XE::wrapTGLLaneMask(void *port) {
 	return FunctionCast(wrapTGLLaneMask, callbackXE->orgTGLLaneMask)(port);
 }
 
+static bool tglSetDevelopmentOption(IOService *that,const char *key,unsigned value) {
+ auto dev=OSDynamicCast(OSDictionary,that->getProperty("Development"));
+ auto copy=dev ? OSDictionary::withDictionary(dev) : nullptr;
+ auto num=OSNumber::withNumber(value,32);
+ const bool ok=copy && num && copy->setObject(key,num) && that->setProperty("Development",copy);
+ OSSafeReleaseNULL(num);OSSafeReleaseNULL(copy);
+ return ok;
+}
+
 bool XE::wrapTGLAcceleratorStart(IOService *that, IOService *provider) {
  if((callbackXE->tglGT2Detected && !callbackXE->tglGT2Ready) ||
     (callbackXE->display12SmallGTDetected && !callbackXE->display12SmallGTReady) ||
@@ -16346,17 +16355,8 @@ bool XE::wrapTGLAcceleratorStart(IOService *that, IOService *provider) {
         }
 		// Standalone local ForceWake callback is a stub. Select real MMIO /
 		// refcounts, the existing host scheduler, and no GuC before parent start.
-		auto dev=OSDynamicCast(OSDictionary,that->getProperty("Development"));
-		auto copy=dev ? OSDictionary::withDictionary(dev) : nullptr;
-		if (!copy) return false;
-		const char *keys[] {"MultiForceWakeSelect","GraphicsSchedulerSelect"};
-		const unsigned values[] {1,5};
-		for (unsigned i=0;i<2;++i) {
-			auto num=OSNumber::withNumber(values[i],32);
-			if (!num) {copy->release();return false;}
-			copy->setObject(keys[i],num);num->release();
-		}
-		that->setProperty("Development",copy);copy->release();
+		if (!tglSetDevelopmentOption(that,"MultiForceWakeSelect",1) ||
+			!tglSetDevelopmentOption(that,"GraphicsSchedulerSelect",5)) return false;
 		pci->setProperty("N97NativeStartAllowed",true);
 	}
 	// The current kernel personality uses 0x1080040, rejected by AppleGVA before
@@ -16387,6 +16387,11 @@ bool XE::wrapTGLAcceleratorStart(IOService *that, IOService *provider) {
 	__atomic_store_n(&callbackXE->tglAcceleratorOwner,that,__ATOMIC_RELEASE);
 	callbackXE->tglAcceleratorBARSize = bar ? bar->getLength() : 0;
 	if (checkKernelArgument("-disablegfxfirmware")) {
+  // The render engine cannot start a context while the compute engine holds one,
+  // and the host scheduler keeps extending a busy compute context. Use the native
+  // single-engine mode, where compute and render share one preemptible queue.
+  IORegistryEntry::getRegistryRoot()->setProperty("TGLComputeOnRenderEngine",
+   tglSetDevelopmentOption(that,"EnableMultiContext",0));
   tglHost.startingOwner=that;
   // One fixed capture per boot. Never reset slots while an older callback
   // can finish. Functional startup checks do not depend on capture capacity.
