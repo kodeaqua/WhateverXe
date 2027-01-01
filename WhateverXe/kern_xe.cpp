@@ -97,6 +97,7 @@ void endTGLBootMode(void *path) {
 #include "kern_display13_wake_gate.hpp"
 #include "kern_tgl_pcode_gate.hpp"
 #include "kern_tgl_pcode_edram.hpp"
+#include "kern_tgl_plane_pitch.hpp"
 #include "kern_tgl_tc_cold.hpp"
 #include "kern_tgl_boot_readout.hpp"
 #include "kern_tgl_start_order.hpp"
@@ -13564,6 +13565,24 @@ bool XE::finishTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_addr
 				}
 			}
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLIOSurfaceCCSPolicyReady",iosCCSOK);
+			// Multi-plane IOSurfaces whose planes differ in row pitch (4:4:4 HEIC).
+			auto planeCode=[&](size_t offset,const auto &bytes) {
+				return !memcmp(reinterpret_cast<void *>(address+offset),bytes,sizeof(bytes));
+			};
+			bool planePitchOK=size>TGLPlanePitch::SharedSite+sizeof(TGLPlanePitch::Shared) &&
+				patcher.solveSymbol<mach_vm_address_t>(index,"__ZN15IGAccelResource10initializeEP22IOAccelNewResourceArgsy",address,size)==address+TGLPlanePitch::Method &&
+				planeCode(TGLPlanePitch::Site,TGLPlanePitch::Native) &&
+				planeCode(TGLPlanePitch::TableSite,TGLPlanePitch::Table) &&
+				planeCode(TGLPlanePitch::SharedSite,TGLPlanePitch::Shared);
+			patcher.clearError();
+			if (planePitchOK) {
+				uint8_t code[sizeof(TGLPlanePitch::Native)];
+				TGLPlanePitch::encode(code,reinterpret_cast<uintptr_t>(tglPlanePitchBridge));
+				patcher.routeBlock(address+TGLPlanePitch::Site,code,sizeof(code));
+				planePitchOK=patcher.getError()==KernelPatcher::Error::NoError && planeCode(TGLPlanePitch::Site,code);
+				patcher.clearError();
+			}
+			IORegistryEntry::getRegistryRoot()->setProperty("TGLPlanePitchReady",planePitchOK);
 			// r119: retain native RCS flush -> stamp order and all runtime address/
 			// notification fields. Gen12 flushes HDC before completion; Linux v6.12
 			// gen12_emit_fini_breadcrumb_rcs also requires DepthStall (1409600907).
