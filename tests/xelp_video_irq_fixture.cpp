@@ -96,7 +96,7 @@ struct Hardware {
  unsigned maskWrites=0;
  uint32_t intr[3]={0x111,0x111,0x111};
  unsigned delay[3]={},polls[3]={},reads=0,acks=0,clears=0,wake=0;
- unsigned selected=0,ns=0,tick=1000;bool locked=false,stopped=false;
+ unsigned selected=0,ns=0,tick=1000;bool locked=false,stopped=false,masterUnavailable=false;
  std::deque<uint32_t> stale;
  std::vector<unsigned> choices,order;
  uint32_t pending()const {return bank&~((mask[0]&0xffff)?1U:0)&~((mask[1]&0xffff)?4U:0)&~((mask[2]&0xffff)?0x80000000U:0);}
@@ -112,7 +112,7 @@ struct XELPVideoIRQIO {
  uint64_t nowNS(){auto &hw=h();hw.ns+=hw.tick;return hw.ns;}
  uint32_t read(uint32_t reg) {
   auto &hw=h();assert(!hw.stopped);
-  if(reg==0x190010)return (hw.bank0?1:0)|(hw.pending()?2:0);
+  if(reg==0x190010)return hw.masterUnavailable ? UINT32_MAX : (hw.bank0?1:0)|(hw.pending()?2:0);
   if(reg==0x190018)return hw.bank0;
   if(reg==0x19001c){assert(!hw.locked);hw.locked=true;return hw.pending();}
   if(reg==0x190064) {
@@ -482,5 +482,22 @@ int main(int argc,char **argv) {
   assert(xelpIRQState.retired==0 && xelpIRQState.resolved==1);
   duringNotify={};beforeJoin={};duringNativeDisable={};
  }
+ // An unavailable master cannot authorize either bank's readers.
+ {Hardware hw;start(hw);hw.bank=4;hw.bank0=0x2008011;hw.masterUnavailable=true;
+  process(bridge);checkHits(0,"unreadable master leaves both banks untouched");
+  assert(hw.bank==4 && hw.bank0==0x2008011 && hw.order.empty() && !hw.clears);
+  hw.masterUnavailable=false;process(bridge);checkHits(expect(4)|Bank0Events,"readable master delivers pending banks");stop();}
+ // A healthy IRQ can deliver the last deferred identity before its timer fires.
+ {Hardware hw;start(hw);hw.bank=4;hw.delay[1]=~0U;process(bridge);checkHits(0,"defer VCS2");
+  hw.bank=1;hw.stale.push_back(0x80210111U);process(bridge);
+  checkHits(expect(5),"peer IRQ delivers deferred VCS2 once");
+  assert(!xelpIRQState.pending && scheduled());
+  const auto clears=hw.clears;
+  const auto retries=xelpIRQState.retries;
+  duringWake=[] {assert(false && "empty retry must not acquire forcewake");};
+  fire();duringWake={};checkHits(0,"empty retry delivers nothing");
+  assert(hw.clears==clears && xelpIRQState.retries==retries && !xelpIRQArmed);
+  hw.bank=4;process(bridge);checkHits(0,"new deferred VCS2");assert(scheduled());
+  hw.delay[1]=0;fire();checkHits(expect(4),"fresh retry still delivers");stop();}
  printf("Checked donor dispatch and modeled retry lifecycle (%s)\n",failLoop?"thread call":"workloop");
 }

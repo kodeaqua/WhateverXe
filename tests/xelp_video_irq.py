@@ -67,7 +67,7 @@ def main(donor):
             ('native_gate_inversion', OWNER, 'else xelpIRQLoop->runAction(xelpIRQCancelTimer,nullptr);',
              'else (*reinterpret_cast<IOService **>(static_cast<uint8_t *>(bridge)+0x10))'
              '->getWorkLoop()->runAction(xelpIRQCancelTimer,nullptr);', 'native IOAccel gate inversion'),
-            ('retry_after_stop', OWNER, 'if(xelpIRQEnabled) {', '{',
+            ('retry_after_stop', OWNER, 'if(xelpIRQEnabled && xelpIRQState.pending) {', 'if(xelpIRQState.pending) {',
              'retry returning from forcewake after stop'),
             ('late_bank_after_stop', OWNER, '(master&2) && xelpIRQEnabled && xelpIRQBridge==bridge',
              'master&2', 'late IRQ during native disable delivers only bank 0'),
