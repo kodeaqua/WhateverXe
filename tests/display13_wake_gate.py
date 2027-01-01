@@ -429,8 +429,7 @@ int main() {
     {
         Fixture f;
         display13FBPower.bridge.state.suspended = false;
-        display13FBPower.engineEnabled = false;
-        display13FBPower.clockStopped = true;
+        display13FBPower.bridge.state.borrowed = 1;
         f.loop.failTries = 3;
         XE::stopDisplay13Engine(f.power, false);
         assert(gOwnerLock.held == 0 && !f.loop.gateHeld && f.loop.refs == 1 && f.loop.openCalls == 1);
@@ -447,6 +446,18 @@ int main() {
         XE::wrapAlderLakeNPowerOverride(f.power, false);
         assert(gOwnerLock.held == 0 && !f.loop.gateHeld && f.loop.refs == 1 && f.loop.openCalls >= 1);
         assert(gLockOrderViolations == 0);
+    }
+
+    // An already stopped engine must leave gate acquisition to system suspend.
+    {
+        Fixture f;
+        display13FBPower.bridge.state.suspended = false;
+        f.loop.failTries = 999999;
+        XE::stopDisplay13Engine(f.power, true);
+        assert(gDelayCalls == 0 && gSleepCalls == 0 && f.loop.openCalls == 0);
+        XE::wrapAlderLakeNPowerOverride(f.power, false);
+        assert(gSleepCalls == Display13Wake::DefaultMaxGateWaitMs);
+        assert(gOwnerLock.held == 0 && f.loop.refs == 1);
     }
 
     std::puts("PASS production display13_wake_gate: canonical lock order, bounded retries, BAR0 settle, and fail-closed re-validation");

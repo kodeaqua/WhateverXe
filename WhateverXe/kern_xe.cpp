@@ -11314,6 +11314,13 @@ void XE::stopDisplay13Engine(void *power,bool systemSuspend) {
 	Display13WakeGateGuard gateGuard {};bool gateAttempted=false,gateReady=false;uint64_t gateEvidence[8] {};
 	Display13DBUF::Status status=Display13DBUF::Status::Unavailable;IOLockLock(c.lock);
     const bool dual=Display13FBTopology::multiOutputWiring(callbackXE->adlnOutputWiring);
+    auto stopped=[&]() {return !c.engineEnabled && c.clockStopped && !c.engine.domains;};
+    auto canStop=[&]() {
+        return callbackXE->display13FBLifecycleHooksReady && power==c.power && c.controller && c.bridge.begun &&
+            !c.bridge.state.faulted && !c.bridge.state.suspended && !c.bridge.auxBusy() &&
+            !c.clockFaulted && !Display13WM::busyPipes(c.pipe) && !c.dbuf.updating &&
+            Display13Power::objectAssociations(power,0x80,c.controller,0x1C20);
+    };
     auto ensureGate=[&]() {
         if(!dual)return true;
         if(gateAttempted)return gateReady;
@@ -11334,8 +11341,7 @@ void XE::stopDisplay13Engine(void *power,bool systemSuspend) {
         }
         gateEvidence[5]=gateReady;return gateReady;
     };
-    if(dual && callbackXE->display13FBLifecycleHooksReady && power==c.power && c.controller &&
-       c.bridge.begun && !c.bridge.state.faulted && !c.bridge.state.suspended &&
+    if(dual && canStop() && (!stopped() || (!systemSuspend && c.bridge.bootAdopted && (c.bridge.state.borrowed&1))) &&
        c.workLoop && Display13FBMemory::field<IOWorkLoop *>(c.controller,0xE00)==c.workLoop &&
        callbackXE->adlnWorkLoopInGate && callbackXE->adlnWorkLoopTryClose && callbackXE->adlnWorkLoopOpen &&
        !reinterpret_cast<bool (*)(const IOWorkLoop *)>(callbackXE->adlnWorkLoopInGate)(c.workLoop)) {
@@ -11378,11 +11384,9 @@ void XE::stopDisplay13Engine(void *power,bool systemSuspend) {
     };
 
 	if(callbackXE->display13FBLifecycleHooksReady && power==c.power && c.controller && c.bridge.begun && !c.bridge.state.faulted &&
-		c.bridge.state.suspended && !c.engineEnabled && c.clockStopped && !c.engine.domains)status=Display13DBUF::Status::Complete;
-	else if(callbackXE->display13FBLifecycleHooksReady && power==c.power && c.controller && c.bridge.begun && !c.bridge.state.faulted &&
-		!c.bridge.state.suspended && !c.bridge.auxBusy() && !c.clockFaulted && !Display13WM::busyPipes(c.pipe) && !c.dbuf.updating &&
-		Display13Power::objectAssociations(power,0x80,c.controller,0x1C20)) {
-		if(!c.engineEnabled && c.clockStopped && !c.engine.domains)status=Display13DBUF::Status::Complete;
+		c.bridge.state.suspended && stopped())status=Display13DBUF::Status::Complete;
+	else if(canStop()) {
+		if(stopped())status=Display13DBUF::Status::Complete;
 		else {
 			Display13FBClockGuard guard;
 			if(ensureGate() && adlnBeginClockGuard(guard)) {
