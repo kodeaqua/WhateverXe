@@ -234,12 +234,16 @@ struct XE {
     uintptr_t adlnWorkLoopInGate {0}, adlnWorkLoopTryClose {0}, adlnWorkLoopOpen {0};
     uintptr_t display13ShutdownPowerCaller {0};
 
-    static bool restoreDisplay13ResourcesLocked(void *power, bool waking) {
+    static bool restoreDisplay13ResourcesLocked(void *power, bool waking, bool *barUnavailable=nullptr) {
         assert(gOwnerLock.held == 1);
         auto *loop = display13FBPower.workLoop;
         gSawGateHeldInRestore = loop && loop->gateHeld;
         ++gRestoreCalls;
         (void)power; (void)waking;
+        if (Display13FBBootIO{display13FBPower.map}.read(Display13Power::Driver) == UINT32_MAX) {
+            if (barUnavailable) *barUnavailable = true;
+            return false;
+        }
         if (gRestoreResult) {
             display13FBPower.bridge.state.suspended = false;
             display13FBPower.restorePending = false;
@@ -413,6 +417,7 @@ int main() {
         assert(gRestoreCalls == 1 && gSawGateHeldInRestore && gPortRestoreCalls == 1);
         assert(gOwnerLock.held == 0 && !f.loop.gateHeld && f.loop.refs == 1 && f.loop.openCalls == 1);
         assert(gLockOrderViolations == 0 && gDelayCalls == 4);
+        assert(f.map.driverReads == 1 && gSleepCalls == 0);
     }
 
     // 7. wrapAlderLakeNPowerRestore: gate timeout fails closed without calling restore or ports.
@@ -458,6 +463,24 @@ int main() {
         XE::wrapAlderLakeNPowerOverride(f.power, false);
         assert(gSleepCalls == Display13Wake::DefaultMaxGateWaitMs);
         assert(gOwnerLock.held == 0 && f.loop.refs == 1);
+    }
+
+    // The native restore path also runs for low-power exit with waking=false.
+    for (bool waking : {false, true}) {
+        Fixture f;
+        f.map.invalidDriverReads = 4;
+        XE::wrapAlderLakeNPowerRestore(f.power, waking);
+        assert(!display13FBPower.restorePending && gRestoreCalls == 2 && gPortRestoreCalls == 1);
+        assert(gSleepCalls == 3 && gLastWakeStats[5] == 3 && gLastWakeStats[6] == 0);
+        assert(gOwnerLock.held == 0 && f.map.refs == 1 && f.loop.refs == 1 && f.loop.openCalls == 1);
+    }
+    {
+        Fixture f;
+        f.map.invalidDriverReads = 9999;
+        XE::wrapAlderLakeNPowerRestore(f.power, true);
+        assert(display13FBPower.restorePending && gRestoreCalls == 1 && gPortRestoreCalls == 0);
+        assert(gSleepCalls == Display13Wake::DefaultMaxBarWaitMs && gLastWakeStats[6] == 1 && gLastWakeStats[10] == 3);
+        assert(gOwnerLock.held == 0 && f.map.refs == 1 && f.loop.refs == 1 && f.loop.openCalls == 1);
     }
 
     std::puts("PASS production display13_wake_gate: canonical lock order, bounded retries, BAR0 settle, and fail-closed re-validation");

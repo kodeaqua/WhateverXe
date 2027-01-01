@@ -475,7 +475,7 @@ private:
 	static void wrapAlderLakeNEngineDisable(void *power);
     static void stopDisplay13Engine(void *power,bool systemSuspend);
     static bool enableDisplay13EngineLocked(void *power);
-    static bool restoreDisplay13ResourcesLocked(void *power,bool waking);
+    static bool restoreDisplay13ResourcesLocked(void *power,bool waking,bool *barUnavailable=nullptr);
     static bool restoreDisplay13Ports(IOService *controller,unsigned onlyDDI=UINT32_MAX);
     static bool prepareDisplay13Wake(IOService *fb);
 	static void wrapAlderLakeNPowerOverride(void *power,bool enable);

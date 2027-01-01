@@ -860,6 +860,8 @@ harness: `c.lock` must be dropped before acquiring `c.workLoop` (canonical
 `workLoop -> c.lock` order) or sleeping on BAR0, and post-wait state changes
 must fail closed without leaking locks or references. An already stopped
 engine leaves the gate wait to system suspend, while a display-only stop can
-still acquire the gate to rearm hotplug. Four semantic mutations must be
-rejected. Real IOKit scheduling, PCI D3->D0 resume timing, and physical panel
-wake require hardware validation.
+still acquire the gate to rearm hotplug. Native shared restore waits for an
+unreadable BAR0 on either wake or low-power exit. A readable BAR uses the
+original single preflight read, and timeout preserves the pending restore.
+Four semantic mutations must be rejected. Real IOKit scheduling, PCI D3->D0
+resume timing, and physical panel wake require hardware validation.

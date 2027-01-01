@@ -11280,6 +11280,10 @@ struct Display13WakeGateOps {
     void sleepMs(unsigned ms) const { IOSleep(ms); }
 };
 
+struct Display13WakeBarIO : Display13FBBootIO {
+    void sleepMs(unsigned ms) const { IOSleep(ms); }
+};
+
 struct Display13WakeGateGuard {
     IOWorkLoop *loop {};
     mach_vm_address_t openFn {};
@@ -11594,7 +11598,7 @@ static bool display13RetainedEngine(bool repair) {
 // Called with the display owner lock. No framebuffer or connector owns this
 // transition. Native global wake and a transport that bypasses native wake
 // both enter here; a second caller must not reset an already running peer.
-bool XE::restoreDisplay13ResourcesLocked(void *power,bool waking) {
+bool XE::restoreDisplay13ResourcesLocked(void *power,bool waking,bool *barUnavailable) {
     auto &c=display13FBPower;
     uint64_t record[32] {},cold[12] {};Display13Power::Result result;
     if(power!=c.power || !c.controller || !callbackXE->display13FBLifecycleHooksReady ||
@@ -11615,7 +11619,10 @@ bool XE::restoreDisplay13ResourcesLocked(void *power,bool waking) {
     }
     Display13FBBootIO io{c.map};
     const auto driver=io.read(Display13Power::Driver);
-    if(driver==UINT32_MAX)return false;
+    if(driver==UINT32_MAX) {
+        if(barUnavailable)*barUnavailable=true;
+        return false;
+    }
     // The donor also restores from its low-power exit with waking=false.
     // Hardware state, not that hint, determines whether shared state was lost.
     const bool lost=!(driver&3) || c.bridge.state.suspended;
@@ -11783,12 +11790,7 @@ bool XE::prepareDisplay13Wake(IOService *fb) {
             auto barMap=c.map;
             barMap->retain();
             IOLockUnlock(c.lock);
-            Display13FBBootIO unlockedIO{barMap};
-            struct BarIO {
-                Display13FBBootIO &inner;
-                uint32_t read(uint32_t r) const { return inner.read(r); }
-                void sleepMs(unsigned ms) const { IOSleep(ms); }
-            } barIO {unlockedIO};
+            Display13WakeBarIO barIO {Display13FBBootIO{barMap}};
             const auto barResult=Display13Wake::waitBarReady(barIO,Display13Power::Driver,driver);
             barMap->release();
             IOLockLock(c.lock);
@@ -11893,13 +11895,30 @@ void XE::wrapAlderLakeNPowerRestore(void *power,bool waking) {
                 waking?1U:0U,gateResult.retries);
         }
     }
-    const bool stillValid=power==c.power && c.controller &&
-        (!loopValid || (c.workLoop==loop && Display13FBMemory::field<IOWorkLoop *>(c.controller,0xE00)==loop));
-    const bool ready=stillValid && restoreDisplay13ResourcesLocked(power,waking);
+    auto stillValid=[&]() {
+        return power==c.power && c.controller &&
+            (!loopValid || (c.workLoop==loop && Display13FBMemory::field<IOWorkLoop *>(c.controller,0xE00)==loop));
+    };
+    bool barUnavailable=false,barTimedOut=false;
+    bool ready=stillValid() && restoreDisplay13ResourcesLocked(power,waking,&barUnavailable);
+    if(!ready && barUnavailable && loopValid && c.map) {
+        auto barMap=c.map;
+        barMap->retain();
+        IOLockUnlock(c.lock);
+        Display13WakeBarIO barIO {Display13FBBootIO{barMap}};
+        uint32_t driver;
+        const auto result=Display13Wake::waitBarReady(barIO,Display13Power::Driver,driver);
+        barMap->release();
+        IOLockLock(c.lock);
+        c.wakeStats.recordBar(result);
+        barTimedOut=!result.ok;
+        if(barTimedOut)c.wakeStats.recordRestoreFailure(3,result.retries);
+        else if(stillValid() && c.map==barMap)ready=restoreDisplay13ResourcesLocked(power,waking);
+    }
     if(!ready) {
-        c.wakeStats.recordRestoreFailure(4,c.firstFaultLine);
+        if(!barTimedOut)c.wakeStats.recordRestoreFailure(4,c.firstFaultLine);
         IOLog("WhateverXe: Display13 powerRestore(waking=%u) restoreResources FAILED (stillValid=%u faulted=%u clkFault=%u line=%u)\n",
-            waking?1U:0U,stillValid?1U:0U,c.bridge.state.faulted?1U:0U,c.clockFaulted?1U:0U,c.firstFaultLine);
+            waking?1U:0U,stillValid()?1U:0U,c.bridge.state.faulted?1U:0U,c.clockFaulted?1U:0U,c.firstFaultLine);
     }
     display13WakeStatsSnapshotLocked(wakeStats);
     auto controller=static_cast<IOService *>(c.controller);

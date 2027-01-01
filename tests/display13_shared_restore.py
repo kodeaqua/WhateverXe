@@ -65,7 +65,7 @@ bool modelPublish(Display13Power::NativeBridge&,void*,unsigned,void*,unsigned){r
 using mach_vm_address_t=uintptr_t;
 struct XE {
  bool display13FBLifecycleHooksReady=true;uintptr_t adlnWorkLoopInGate=0,adlnWorkLoopTryClose=0,adlnWorkLoopOpen=0;
- bool restoreDisplay13ResourcesLocked(void*,bool);
+ bool restoreDisplay13ResourcesLocked(void*,bool,bool *barUnavailable=nullptr);
  bool enableDisplay13EngineLocked(void*) {
   ++enables;auto &c=display13FBPower;assert(c.map->regs[0x42084/4]&(1U<<30));
   c.engineEnabled=true;c.clockStopped=false;return true;
