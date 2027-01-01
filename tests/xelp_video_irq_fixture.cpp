@@ -93,6 +93,7 @@ static void IOSimpleLockUnlockEnableInterrupt(IOSimpleLock *l,int){assert(l->hel
 #define SYSLOG(...) ((void)0)
 struct Hardware {
  uint32_t bank=0,bank0=0,latch=0,mask[3]={0x5a5a0000,0xa5a50000,0x12340000};
+ unsigned maskWrites=0;
  uint32_t intr[3]={0x111,0x111,0x111};
  unsigned delay[3]={},polls[3]={},reads=0,acks=0,clears=0,wake=0;
  unsigned selected=0,ns=0,tick=1000;bool locked=false,stopped=false;
@@ -138,7 +139,7 @@ struct XELPVideoIRQIO {
    hw.locked=false;hw.bank&=~value;++hw.clears;return;
   }
   if(reg==0x190018){hw.order.push_back(4);hw.bank0&=~value;return;}
-  for(unsigned n=0;n<3;++n)if(reg==maskRegisters[n]){hw.mask[n]=value;return;}
+  for(unsigned n=0;n<3;++n)if(reg==maskRegisters[n]){hw.mask[n]=value;++hw.maskWrites;return;}
   assert(false);
  }
 };
@@ -379,6 +380,10 @@ int main(int argc,char **argv) {
   const auto arms=armsCount();
   for(unsigned i=0;i<100;++i){hw.bank0=0x2008011;process(bridge);checkHits(Bank0Events,"bank 0 traffic while retry is armed");}
   assert(armsCount()==arms);
+  const auto healthy=bank1SelectorBits[(failed+1)%3];
+  const auto maskWrites=hw.maskWrites;
+  for(unsigned i=0;i<100;++i){hw.bank=healthy;process(bridge);checkHits(expect(healthy),"healthy peer traffic while retry is armed");}
+  assert(hw.maskWrites==maskWrites && "healthy peer must not rewrite the quarantined engine mask");
   // A stuck producer reasserts but cannot storm the parent line.
   hw.bank|=bank1SelectorBits[failed];assert(!hw.pending());
   for(unsigned i=0;i<10;++i){auto before=hw.reads;fire();assert(hw.reads-before<=100 && hw.wake==0 && !hw.pending() && delay()<=100);checkHits(0,"no acquired event");}

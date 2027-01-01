@@ -81,8 +81,9 @@ template<class IO> void service(IO &io,State &s,uint32_t snapshot,uint64_t &even
             s.pending|=selectorBits[n];
         }
     }
-    // Reapply quarantine after peer handling, before the parent bank unlock.
-    for(unsigned n=0;n<3;++n)if(s.pending&selectorBits[n])
+    // Only retries unmask existing obligations before selecting an identity.
+    const auto maskPending=retry ? s.pending : s.pending&~old;
+    for(unsigned n=0;n<3;++n)if(maskPending&selectorBits[n])
         io.write(masks[n],io.read(masks[n])|0xffffU);
     // The bank read locks its snapshot. Always release that snapshot, including
     // faults, AFTER taking responsibility for every unresolved owned selector.
