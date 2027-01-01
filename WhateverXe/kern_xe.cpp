@@ -13636,13 +13636,16 @@ bool XE::finishTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_addr
 			const bool contextCacheRequested=tahoeTrialScope && !(tglTahoeDisabledTrials&2);
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLTahoeDisabledTrials",tglTahoeDisabledTrials,32);
 			// Preserve native submission; use its one-shot force-restore flag only
-			// for a witnessed equal-tail resubmission of the active first item.
+			// for a witnessed equal-tail resubmission.
 			const uint8_t sameTailFlag[] {0x41,0x80,0xBD,0xC9,0,0,0,0,0x74,0x10,0x41,0xC6,0x85,0xC9,0,0,0,0,0x89,0xC8,0x83,0xC8,0x04,0x89,0x45,0xC0};
-			tglSameTailEnabled=tahoeTrialScope && hostOK && size>0x7C5D7 &&
+			const bool sameTailQualified=checkKernelArgument("-disablegfxfirmware") &&
+				XELP::kernelOS(version)==XELP::OS::Tahoe && hostOK && size>0x7C5D7 &&
 				patcher.solveSymbol<mach_vm_address_t>(index,"__ZN17IGHardwareContext14updateRingTailEj",address,size)==address+0x7C5B6 &&
 				!memcmp(reinterpret_cast<void *>(address+0x3A7B6),sameTailFlag,sizeof(sameTailFlag));
 			patcher.clearError();
-			tglSameTailRestoreEnabled=tglSameTailEnabled && !(tglTahoeDisabledTrials&4);
+			tglSameTailEnabled=tahoeTrialScope && sameTailQualified;
+			// The trial mask was qualified on Tiger Lake only; Alder Lake ignores it.
+			tglSameTailRestoreEnabled=sameTailQualified && (adlnDetected || !(tglTahoeDisabledTrials&4));
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLSameTailRestoreReady",tglSameTailRestoreEnabled);
 			// The public TGL register definition identifies colored GSYNC at
 			// B0A0[2]. Restrict this repair trial to the physical TGL B0 target,
@@ -13655,7 +13658,7 @@ bool XE::finishTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_addr
 			if(tglGSYNCObserveReady)if(auto live=OSSerializer::forTarget(nullptr,tglGSYNCSerialize)) {
 				IORegistryEntry::getRegistryRoot()->setProperty("TGLGSYNCLive",live);live->release();
 			}
-			if(tglSameTailEnabled)if(auto live=OSSerializer::forTarget(nullptr,tglSameTailSerialize)) {
+			if(tglSameTailEnabled || tglSameTailRestoreEnabled)if(auto live=OSSerializer::forTarget(nullptr,tglSameTailSerialize)) {
 				IORegistryEntry::getRegistryRoot()->setProperty("TGLSameTailLive",live);live->release();
 			}
 			bool completionCacheOK=!completionCacheRequested;
@@ -17675,7 +17678,7 @@ void XE::wrapTGLHangRingDump(void *ring,void *registers) {
   if (slot==0) {
    if(__atomic_load_n(&tglHangPreStopState,__ATOMIC_ACQUIRE)==2)
     IORegistryEntry::getRegistryRoot()->setProperty("TGLHangPreStop0",&tglHangPreStopCapture,sizeof(tglHangPreStopCapture));
-   if(tglSameTailEnabled && __atomic_load_n(&tglHangPreStopState,__ATOMIC_ACQUIRE)==2)
+   if((tglSameTailEnabled || tglSameTailRestoreEnabled) && __atomic_load_n(&tglHangPreStopState,__ATOMIC_ACQUIRE)==2)
     IORegistryEntry::getRegistryRoot()->setProperty("TGLSameTail0",&tglSameTailFailure,sizeof(tglSameTailFailure));
    if(tglSameTailEnabled)tglSubmitHistoryPublish();
    if(tglGSYNCReady && __atomic_load_n(&tglHangPreStopState,__ATOMIC_ACQUIRE)==2)
@@ -17925,6 +17928,12 @@ static void tglHostCSBFatal(const char *reason,const uint32_t *entry,void *faile
   before+=r.q[5];writes+=r.q[10];immediate+=r.q[11];finalBad+=r.q[12];
  }
  auto &trail=tglFatalLogStorage.bytes.csb.trail;size_t used=0;uint32_t kept=0;uint64_t streamer=reinterpret_cast<uintptr_t>(failedStreamer);
+ const auto &tails=tglSameTailState;
+ const int tailCount=snprintf(trail,sizeof(trail),"sameTail=%u:%llu/%llu/%llu/%llu last=%llx:%llx,%llx:%llx prior=%llx:%llx",
+  tglSameTailRestoreEnabled,tails.counts[2],tails.counts[4],tails.counts[5],tails.counts[7],
+  tails.previous[0].descriptor,tails.previous[0].tail,tails.previous[1].descriptor,tails.previous[1].tail,
+  tails.prior.descriptor,tails.prior.tail);
+ if (tailCount>0 && static_cast<size_t>(tailCount)<sizeof(trail)) used=tailCount;
  // Locate this failure's streamer, then retain its history across interrupt
  // threads. Fixed records are read only here, after the native fatal decision.
  for (uint32_t i=tglHost.csbs<arrsize(tglHost.csb) ? tglHost.csbs : arrsize(tglHost.csb);i && kept<6;--i) {
@@ -18166,7 +18175,7 @@ void XE::wrapTGLHostSubmit(void *streamer,uint32_t flags) {
   auto force=[](uint64_t p){*reinterpret_cast<uint8_t *>(p)=1;};
   TGLSameTail::prepare(tglSameTailState,reinterpret_cast<uint64_t>(renderWakeOwner),
    reinterpret_cast<uint64_t>(streamer),tglCSBEngines[0].resets,read,force);
- } else if(tglSameTailEnabled && streamer==tglCSBEngines[0].streamer)tglSameTailState.previous={};
+ } else if((tglSameTailEnabled || tglSameTailRestoreEnabled) && streamer==tglCSBEngines[0].streamer)tglSameTailState.forget();
  if(renderWakeOwner)tglSubmitHistoryRecord(renderWakeOwner,streamer,n,0);
  FunctionCast(wrapTGLHostSubmit,callbackXE->orgTGLHostSubmit)(streamer,flags);
  if(renderWakeOwner)tglSubmitHistoryRecord(renderWakeOwner,streamer,n,1);
