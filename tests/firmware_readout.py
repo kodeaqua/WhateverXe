@@ -96,12 +96,18 @@ void snapshotLifetime(){
 // Production capture -> owner cache -> wiring/PPS/PWM consumers. MMIO is
 // modeled; these checks do not establish that a firmware provides mailbox 5.
 void automaticPanel(){
- for(unsigned id:{0x9a498086U,0x46808086U,0xa7808086U,0x46a68086U,0xa7a88086U,0x46d18086U})for(bool external:{false,true})for(bool pointers:{false,true})
+ for(unsigned id:{0x9a498086U,0x46808086U,0xa7808086U,0x46a68086U,0xa7a88086U,0x46d18086U})for(unsigned version:{0U,20U,21U,30U})for(bool pointers:{false,true})
  for(bool unmatched:{false,true}) {
   PanelFixture::Input f(pointers,true);
   if(unmatched){f.op[0x1c0c]^=1;f.edidChecksum();}
   opregion=f.op;externalVBT=f.vbt;
-  if(external){opregion[23]=2;PanelFixture::w32(opregion,0x58,0x14);PanelFixture::w32(opregion,0x3ba,0x200000);PanelFixture::w32(opregion,0x3c2,externalVBT.size());memset(opregion.data()+0x400,0,externalVBT.size());}
+  if(version) {
+   opregion[23]=version/10;opregion[22]=version%10;
+   PanelFixture::w32(opregion,0x58,0x14);
+   PanelFixture::w32(opregion,0x3ba,version==20?0x200000:0x100000);
+   PanelFixture::w32(opregion,0x3c2,externalVBT.size());
+   memset(opregion.data()+0x400,0,externalVBT.size());
+  }
   XE x;IOPCIDevice pci;pci.asls=0x100000;x.xeProfile=XELP::identify(id,12);
   x.xelpReadFirmware(&pci);
   const bool display12=id==0x9a498086U || id==0x46808086U || id==0xa7808086U;

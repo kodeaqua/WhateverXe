@@ -121,6 +121,14 @@ int main(int argc,char **argv){
  w32(op,0x3BA,8192);w32(op,0x3C2,4096);auto loc=region(op.data(),op.size(),0x80000000);
  assert(loc.valid&&loc.address==0x80002000&&loc.bytes==4096&&loc.inlineBytes==7168);
  op[22]=0;assert(region(op.data(),op.size(),0x80000000).address==8192);
+ for(unsigned minor:{0U,1U}) {
+  op[23]=3;op[22]=minor;
+  assert(region(op.data(),op.size(),0x80000000).address==0x80002000);
+ }
+ op[23]=4;assert(!region(op.data(),op.size(),0x80000000).address);
+ op[23]=3;w32(op,0x3BA,8191);assert(!region(op.data(),op.size(),0x80000000).address);
+ w32(op,0x3BA,8192);w32(op,0x3C2,65537);assert(!region(op.data(),op.size(),0x80000000).address);
+ op[23]=2;w32(op,0x3C2,4096);
  op[22]=1;w32(op,0x3BA,4096);assert(!region(op.data(),op.size(),0x80000000).address);
  w32(op,0x3BA,0xffffffff);w32(op,0x3BE,0xffffffff);assert(!region(op.data(),op.size(),0x80000000).address);
  w32(op,0x58,0x10);assert(region(op.data(),op.size(),0x80000000).inlineBytes==6144);

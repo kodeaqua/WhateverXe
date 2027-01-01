@@ -148,6 +148,13 @@ inline bool samePanelFacts(const Ports::Panel &a,const Ports::Panel &b) {
 // Optional panel facts must never weaken General Definitions admission or
 // make an unrelated malformed firmware tail reject usable connector facts.
 inline void panelFacts(const uint8_t *b,size_t header,size_t size,Ports &ports,const uint8_t *identity,uint16_t handle,Family family) {
+    unsigned internal=PortCount;
+    for(unsigned d=0;d<PortCount;++d)if((ports.present&(1U<<d)) &&
+        ports.port[d].internal() && ports.port[d].dp()) {
+        if(internal!=PortCount)return;
+        internal=d;
+    }
+    if(internal==PortCount)return;
     const uint8_t *options=nullptr,*edp=nullptr,*power=nullptr,*backlight=nullptr;
     size_t optionsSize=0,edpSize=0,powerSize=0,backlightSize=0,ptrSize=0,dataSize=0;
     const uint8_t *ptr=nullptr,*data=nullptr;bool identityDuplicate=false;
@@ -171,13 +178,6 @@ inline void panelFacts(const uint8_t *b,size_t header,size_t size,Ports &ports,c
     }
     if(duplicate || !options || optionsSize<(handle==0x80?2U:1U) ||
        !edp || edpSize<212 || (ports.version>=232 && (!power || powerSize<56)))return;
-    unsigned internal=PortCount;
-    for(unsigned d=0;d<PortCount;++d)if((ports.present&(1U<<d)) &&
-        ports.port[d].internal() && ports.port[d].dp()) {
-        if(internal!=PortCount)return; // no guessed panel/connector association
-        internal=d;
-    }
-    if(internal==PortCount)return;
     const auto requested=options[handle==0x80?1:0];
     if(requested>=16 && requested!=0xff)return;
     // Only a complete PNP search can establish a miss. Keep the shared
@@ -315,10 +315,11 @@ inline Region region(const void *data,size_t length,uint32_t asls) {
     if(!p || length<8192 || !asls || asls>0xFFFFE000U || memcmp(p,"IntelGraphicsMem",16) || u32(p+16)<8)return r;
     r.valid=true;const auto boxes=u32(p+0x58);
     r.inlineBytes=((boxes&0x10)?0x1C00:8192)-0x400;
-    if(p[23]!=2 || !(boxes&4))return r;
+    if(p[23]<2 || p[23]>3 || !(boxes&4))return r;
     auto address=u64(p+0x3BA);const auto bytes=u32(p+0x3C2);
     if(!address || bytes<48 || bytes>65536)return r;
-    if(p[22]>=1){if(address<8192 || address>UINT64_MAX-asls)return r;address+=asls;}
+    // i915 v6.12: only OpRegion 2.0 uses an absolute address.
+    if(p[23]==3 || p[22]>=1){if(address<8192 || address>UINT64_MAX-asls)return r;address+=asls;}
     // x86 physical-address ceiling; reject overflow before mapping firmware.
     if(address>0xFFFFFFFFFFFFFULL || bytes>0x10000000000000ULL-address)return r;
     r.address=address;r.bytes=bytes;return r;

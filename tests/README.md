@@ -651,6 +651,12 @@ require their own evidence.
 Display13 panel selection and boot handoff have independent inputs.
 `firmware_readout` and `display_contract_adapter` retain Display12 external
 startup on a complete miss, including unsupported PWM controllers.
+`firmware_ports` and `firmware_readout` check external VBT acquisition with
+absolute OpRegion 2.0 addresses and relative 2.1/3.x offsets, following
+[Linux i915 v6.12](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/gpu/drm/i915/display/intel_opregion.c).
+The relative range must start beyond the mapped OpRegion and fit the physical
+address limit. Optional panel blocks are scanned only for a unique internal
+DP connector.
 `display13_tiling` carries a VBT result and a separate active transcoder
 through the pre-native start wrapper. It distinguishes optional panel hook
 loss from a missing common operation and a changed boot selector.
