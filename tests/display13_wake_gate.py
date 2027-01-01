@@ -33,6 +33,7 @@ STOP_ENGINE = extract_block(SOURCE, r"void XE::stopDisplay13Engine\(void \*power
 POWER_OVERRIDE = extract_block(SOURCE, r"void XE::wrapAlderLakeNPowerOverride\(void \*power,bool enable\) \{.*?\n\}")
 PREPARE_WAKE = extract_block(SOURCE, r"bool XE::prepareDisplay13Wake\(IOService \*fb\) \{.*?\n\}")
 POWER_RESTORE = extract_block(SOURCE, r"void XE::wrapAlderLakeNPowerRestore\(void \*power,bool waking\) \{.*?\n\}")
+PORT_RESTORE = extract_block(SOURCE, r"bool XE::restoreDisplay13Ports\(IOService \*controller,unsigned onlyDDI\) \{.*?\n\}")
 
 HARNESS = r'''
 #include "kern_display13_wake_gate.hpp"
@@ -59,7 +60,10 @@ static unsigned gLockOrderViolations = 0;
 static unsigned gDelayCalls = 0;
 static unsigned gSleepCalls = 0;
 static unsigned gPublishCalls = 0;
+static unsigned gPortRestoreCalls = 0, gModeCalls = 0;
 static uint32_t gLastWakeStats[12] {};
+static uint32_t gLastPorts[10] {};
+constexpr uint32_t kIOReturnSuccess = 0, kIOReturnOffline = 1, kIOReturnNotReady = 2;
 
 static void IOLockLock(IOLock *l) { assert(l && l->held == 0); l->held = 1; }
 static void IOLockUnlock(IOLock *l) { assert(l && l->held == 1); l->held = 0; }
@@ -83,6 +87,11 @@ struct IOService {
     OSMetaClass meta {0x4B90};
     alignas(8) uint8_t storage[0x4B90] {};
     const OSMetaClass *getMetaClass() const { return &meta; }
+};
+struct OSObject {
+    unsigned refs {1};
+    void retain() { assert(gOwnerLock.held); ++refs; }
+    void release() { assert(!gOwnerLock.held && refs > 1); --refs; }
 };
 struct IOWorkLoop {
     int refs {1};
@@ -113,6 +122,12 @@ struct IORegistryEntry {
             assert(len == sizeof(gLastWakeStats));
             std::memcpy(gLastWakeStats, data, len);
             ++gPublishCalls;
+        }
+        if (!std::strcmp(key, "WEXDisplay13ResumePorts")) {
+            checkNotHoldingOwnerLock();
+            assert(len == sizeof(gLastPorts));
+            std::memcpy(gLastPorts, data, len);
+            ++gPortRestoreCalls;
         }
     }
 };
@@ -190,7 +205,8 @@ struct Context {
     uint64_t resumeClockHz {652800000};
     uint32_t writes {0}, firstFaultLine {0};
     PipeCtx pipe[3];
-    struct { bool restorePending {false}; } tcMode[4];
+    struct { bool restorePending {false}; unsigned selectedMode {0}; } tcMode[4];
+    OSObject *tcObject[4] {};
     Display13Wake::Stats wakeStats {};
 } display13FBPower;
 
@@ -224,8 +240,6 @@ static unsigned boundPipe(const PipeCtx (&)[3], IOService *) { return 3; }
 
 static unsigned gRestoreCalls = 0;
 static bool gRestoreResult = true;
-static unsigned gPortRestoreCalls = 0;
-static bool gPortRestoreResult = true;
 static bool gSawGateHeldInRestore = false;
 
 struct XE {
@@ -252,11 +266,16 @@ struct XE {
         }
         return gRestoreResult;
     }
-    static bool restoreDisplay13Ports(IOService *, unsigned = UINT32_MAX) {
+    static bool restoreDisplay13Ports(IOService *, unsigned = UINT32_MAX);
+    static uint32_t wrapDisplay13TCMode(OSObject *port, unsigned mode) {
         checkNotHoldingOwnerLock();
         if (display13FBPower.workLoop) assert(!display13FBPower.workLoop->gateHeld);
-        ++gPortRestoreCalls;
-        return gPortRestoreResult;
+        ++gModeCalls;
+        assert(port->refs == 2 && (mode == 3 || mode == 4));
+        auto &c = display13FBPower;
+        const auto driver = c.map->regs[Display13Power::Driver / 4];
+        return c.bridge.state.suspended || driver == UINT32_MAX || (driver & 3) != 3
+            ? kIOReturnNotReady : kIOReturnSuccess;
     }
     static void stopDisplay13Engine(void *power, bool systemSuspend);
     static void wrapAlderLakeNPowerOverride(void *power, bool enable);
@@ -291,6 +310,7 @@ STOP_ENGINE
 POWER_OVERRIDE
 PREPARE_WAKE
 POWER_RESTORE
+PORT_RESTORE
 
 struct Fixture {
     XE xe;
@@ -343,7 +363,7 @@ struct Fixture {
         gRestoreCalls = 0;
         gRestoreResult = true;
         gPortRestoreCalls = 0;
-        gPortRestoreResult = true;
+        gModeCalls = 0;
         gSawGateHeldInRestore = false;
         std::memset(gLastWakeStats, 0, sizeof(gLastWakeStats));
     }
@@ -483,6 +503,39 @@ int main() {
         assert(gOwnerLock.held == 0 && f.map.refs == 1 && f.loop.refs == 1 && f.loop.openCalls == 1);
     }
 
+    // A disconnected TC peer stays pending without delaying another output.
+    {
+        Fixture f;
+        OSObject unplugged, legacy, alt;
+        auto &c = display13FBPower;
+        c.tcObject[0] = &unplugged; c.tcMode[0] = {true, 4};
+        c.tcObject[1] = &legacy; c.tcMode[1] = {true, 4};
+        c.tcObject[2] = &alt; c.tcMode[2] = {true, 3};
+        c.bridge.state.suspended = false;
+        f.map.regs[0xC4000 / 4] = 1U << 25;
+        f.map.regs[0x44470 / 4] = 1U << 18;
+        auto controller = static_cast<IOService *>(f.ctlPtr);
+        assert(XE::restoreDisplay13Ports(controller));
+        assert(gModeCalls == 2 && unplugged.refs == 1 && legacy.refs == 1 && alt.refs == 1);
+        assert(c.tcMode[0].restorePending && gLastPorts[2] == kIOReturnOffline && gLastPorts[9] == 1);
+        f.map.regs[0xC4000 / 4] |= 1U << 24;
+        assert(XE::restoreDisplay13Ports(controller, 3) && gModeCalls == 3);
+        f.map.regs[0xC4000 / 4] = UINT32_MAX;
+        assert(XE::restoreDisplay13Ports(controller, 3) && gModeCalls == 4);
+        c.tcObject[0] = nullptr;
+        assert(!XE::restoreDisplay13Ports(controller, 3) && gModeCalls == 4);
+        c.tcObject[0] = &unplugged;
+        f.map.regs[0xC4000 / 4] = 0;
+        c.bridge.state.suspended = true;
+        assert(!XE::restoreDisplay13Ports(controller, 3) && gLastPorts[2] == kIOReturnNotReady);
+        c.bridge.state.suspended = false;
+        for (uint32_t driver : {0U, 1U, 2U, UINT32_MAX}) {
+            f.map.regs[Display13Power::Driver / 4] = driver;
+            assert(!XE::restoreDisplay13Ports(controller, 3) && gLastPorts[2] == kIOReturnNotReady);
+        }
+        assert(c.tcMode[0].restorePending && unplugged.refs == 1);
+    }
+
     std::puts("PASS production display13_wake_gate: canonical lock order, bounded retries, BAR0 settle, and fail-closed re-validation");
     return 0;
 }
@@ -497,6 +550,7 @@ def build_and_run(prepare_src: str, expect_ok: bool, label: str) -> None:
         .replace("POWER_OVERRIDE", POWER_OVERRIDE)
         .replace("PREPARE_WAKE", prepare_src)
         .replace("POWER_RESTORE", POWER_RESTORE)
+        .replace("PORT_RESTORE", PORT_RESTORE)
     )
     with tempfile.TemporaryDirectory(prefix="d13-wake-gate-") as d:
         p = Path(d)

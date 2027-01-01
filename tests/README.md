@@ -863,5 +863,8 @@ engine leaves the gate wait to system suspend, while a display-only stop can
 still acquire the gate to rearm hotplug. Native shared restore waits for an
 unreadable BAR0 on either wake or low-power exit. A readable BAR uses the
 original single preflight read, and timeout preserves the pending restore.
+The shared port restore defers a peer only with active PW1 and readable HPD
+samples that indicate disconnection. Connected peers and uncertain power/HPD
+state still try restoration, and a later connection can use the pending mode.
 Four semantic mutations must be rejected. Real IOKit scheduling, PCI D3->D0
 resume timing, and physical panel wake require hardware validation.

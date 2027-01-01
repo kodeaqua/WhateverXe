@@ -11697,8 +11697,23 @@ bool XE::restoreDisplay13Ports(IOService *controller,unsigned onlyDDI) {
         if(onlyDDI!=UINT32_MAX && tc+3!=onlyDDI)continue;
         IOLockLock(c.lock);
         const bool pending=c.controller==controller && c.tcMode[tc].restorePending;
-        auto port=pending ? c.tcObject[tc] : nullptr;
         const auto mode=c.tcMode[tc].selectedMode;
+        if(pending) {
+            Display13TC::Port physical;
+            Display13TC::Port::resolve(tc+3,physical);
+            Display13FBBootIO io{c.map};
+            const auto sde=io.read(0xC4000),north=io.read(0x44470);
+            // HPD zeros only describe a disconnected port while PW1 is active.
+            if(!c.bridge.state.suspended && sde!=UINT32_MAX && north!=UINT32_MAX &&
+               !physical.legacyHPD(sde) && !physical.altHPD(sde,north)) {
+                const auto driver=io.read(Display13Power::Driver);
+                if(driver!=UINT32_MAX && (driver&3)==3) {
+                    ports[1+2*tc]=mode;ports[2+2*tc]=kIOReturnOffline;
+                    IOLockUnlock(c.lock);continue;
+                }
+            }
+        }
+        auto port=pending ? c.tcObject[tc] : nullptr;
         if(port)port->retain();
         IOLockUnlock(c.lock);
         if(pending && !port)ready=false;
@@ -11836,16 +11851,11 @@ bool XE::prepareDisplay13Wake(IOService *fb) {
         display13WakeStatsSnapshotLocked(wakeStats);
         publishStats=true;
     }
-    unsigned ddi=UINT32_MAX;bool connected=false;
+    unsigned ddi=UINT32_MAX;bool portPending=false;
     const auto pipe=Display13FBMemory::boundPipe(c.pipe,fb);
     if(ready && pipe<3 && c.pipe[pipe].powerPath.binding.status==TGLFBBinding::Status::Complete) {
         ddi=c.pipe[pipe].powerPath.binding.ddi;
-        Display13TC::Port port;
-        if(Display13TC::Port::resolve(ddi,port) && c.tcMode[ddi-3].restorePending) {
-            Display13FBBootIO hpdIO{c.map};
-            const auto sde=hpdIO.read(0xC4000),north=hpdIO.read(0x44470);
-            connected=sde==UINT32_MAX || north==UINT32_MAX || port.legacyHPD(sde) || port.altHPD(sde,north);
-        }
+        portPending=ddi>=3 && ddi<7 && c.tcMode[ddi-3].restorePending;
     }
     IOLockUnlock(c.lock);
     // Release workLoop gate before TC port handshakes (which take c.lock).
@@ -11853,10 +11863,10 @@ bool XE::prepareDisplay13Wake(IOService *fb) {
     if(publishStats)display13WakeStatsPublish(wakeStats);
     // A disconnected peer must reach native probing/teardown, not prevent
     // every other FB from waking. Only this output's live TC link is required.
-    const bool portsOk=!connected || restoreDisplay13Ports(controller,ddi);
+    const bool portsOk=!portPending || restoreDisplay13Ports(controller,ddi);
     if(!ready || !portsOk) {
-        IOLog("WhateverXe: Display13 prepareWake FB%u returning false (ready=%u connected=%u ddi=%u portsOk=%u)\n",
-            fbIdx,ready?1U:0U,connected?1U:0U,ddi,portsOk?1U:0U);
+        IOLog("WhateverXe: Display13 prepareWake FB%u returning false (ready=%u portPending=%u ddi=%u portsOk=%u)\n",
+            fbIdx,ready?1U:0U,portPending?1U:0U,ddi,portsOk?1U:0U);
     }
     return ready && portsOk;
 }
